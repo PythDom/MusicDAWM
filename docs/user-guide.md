@@ -215,6 +215,8 @@ ARA lets a plug-in such as Melodyne work on a clip directly: it sees the whole c
 - ARA works when Melodyne is a **Region Effect**. As a normal track plug-in (mixer strip) it works as before, without ARA (Transfer mode).
 - Melodyne essential edits monophonic material only: vocals and single-note lines, not chords.
 - Other ARA plug-ins in VST3 format go through the same path, but none has been tried. Only VST3 is supported (no CLAP ARA yet).
+- **A removed clip keeps its edits:** delete an edited clip and **Undo**, or keep it only in another playlist of the track: its Melodyne edits stay and are saved.
+- **Testing Melodyne (0.2.0 and later).** Two settings help find why pitch changes are not heard, in **Edit → Preferences → Plugins**, under "Melodyne / ARA (diagnostics)": **Render ARA plug-ins in real-time mode** (Melodyne renders the clip as on a track instead of the offline mode of clip effects; close and reopen the song after changing it) and **Log what Melodyne/ARA does** (writes `ara-diagnostics.log` in the song folder: which clips Melodyne renders, how, from which thread, and what it reports after an edit; takes effect when the song opens). If Melodyne crashes, Windows' **Event Viewer** → *Windows Logs* → *Application* → the "Application Error" of MusicDAWM gives the **Faulting module name**.
 - **Licence:** because the ARA library is Apache-2.0, the Windows program is distributed under the **GNU GPL version 3** (the source stays "GPL version 2 or later"). The licence texts are in the `licences` folder.
 
 ## 10. Tap Tempo Map

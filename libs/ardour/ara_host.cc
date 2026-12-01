@@ -10,9 +10,12 @@
 #ifdef HAVE_ARA
 
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <set>
+#include <thread>
 
 #include <glib/gstdio.h>
 #include <glibmm/fileutils.h>
@@ -21,6 +24,7 @@
 #include "pbd/compose.h"
 #include "pbd/error.h"
 #include "pbd/id.h"
+#include "pbd/pthread_utils.h"
 #include "pbd/xml++.h"
 
 #include "temporal/tempo.h"
@@ -29,8 +33,11 @@
 #include "ardour/audio_track.h"
 #include "ardour/audioregion.h"
 #include "ardour/audiosource.h"
+#include "ardour/audioengine.h"
 #include "ardour/playlist.h"
 #include "ardour/plugin.h"
+#include "ardour/rc_configuration.h"
+#include "ardour/region_factory.h"
 #include "ardour/session.h"
 #include "ardour/session_handle.h"
 
@@ -47,6 +54,31 @@ using std::vector;
 namespace {
 
 struct Document;
+
+/* All of the ARA model (documents and their objects) is changed under this
+ * lock: regions can be created and destroyed outside the GUI thread, and the
+ * plug-ins' notifications come from the GUI thread's idle call. */
+std::recursive_mutex ara_mutex;
+typedef std::lock_guard<std::recursive_mutex> AraLock;
+
+std::thread::id const main_thread = std::this_thread::get_id ();
+
+std::mutex diag_mutex;
+FILE*      diag_file = 0;
+string     diag_path;
+
+string
+thread_name ()
+{
+	if (std::this_thread::get_id () == main_thread) {
+		return "main";
+	}
+	if (ARDOUR::AudioEngine::instance () && ARDOUR::AudioEngine::instance ()->in_process_thread ()) {
+		return "process";
+	}
+	char const* n = pthread_name ();
+	return n ? n : "?";
+}
 
 /* one ARA audio source: the channel sources of a set of regions */
 struct HostAudioSource {
@@ -158,6 +190,7 @@ struct Document
 	void                   tempo_map_changed ();
 	string                 archive_path (string const& snapshot) const;
 	void                   save (string const& snapshot);
+	void                   adopt_unused ();
 	void                   restore ();
 
 	/* AudioAccessController */
@@ -201,6 +234,7 @@ struct Document
 	 * it renders must be read again, as when a Region FX parameter changes */
 	void notifyAudioSourceContentChanged (ARA::ARAAudioSourceHostRef s, const ARA::ARAContentTimeRange*, ARA::ContentUpdateScopes scopes) noexcept override
 	{
+		ARAHost::diag (string_compose ("plug-in: audio source content changed (samples %1)", scopes.affectSamples ()));
 		if (scopes.affectSamples ()) {
 			HostAudioSource* src = fromHostRef (s);
 			refresh ([src] (HostPlaybackRegion const* pr) { return pr->modification->source == src; });
@@ -208,6 +242,7 @@ struct Document
 	}
 	void notifyAudioModificationContentChanged (ARA::ARAAudioModificationHostRef m, const ARA::ARAContentTimeRange*, ARA::ContentUpdateScopes scopes) noexcept override
 	{
+		ARAHost::diag (string_compose ("plug-in: audio modification content changed (samples %1)", scopes.affectSamples ()));
 		if (scopes.affectSamples ()) {
 			HostAudioModification* mod = fromHostRef (m);
 			refresh ([mod] (HostPlaybackRegion const* pr) { return pr->modification == mod; });
@@ -215,6 +250,7 @@ struct Document
 	}
 	void notifyPlaybackRegionContentChanged (ARA::ARAPlaybackRegionHostRef r, const ARA::ARAContentTimeRange*, ARA::ContentUpdateScopes scopes) noexcept override
 	{
+		ARAHost::diag (string_compose ("plug-in: playback region content changed (samples %1)", scopes.affectSamples ()));
 		if (scopes.affectSamples ()) {
 			HostPlaybackRegion* p = fromHostRef (r);
 			refresh ([p] (HostPlaybackRegion const* pr) { return pr == p; });
@@ -225,6 +261,7 @@ struct Document
 	{
 		for (auto& [r, pr] : regions) {
 			if (matches (pr)) {
+				ARAHost::diag (string_compose ("  region %1 is read again", pr->name));
 				const_cast<AudioRegion*> (r)->ara_content_changed ();
 				++content_changes;
 			}
@@ -296,6 +333,21 @@ Document::Document (Session& s, ARA::ARAFactory const* f)
 	ARA::SizedStruct<ARA_STRUCT_MEMBER (ARADocumentProperties, name)> props;
 	string const name = s.name ();
 	props.name        = name.c_str ();
+	if (ARDOUR::Config->get_ara_diagnostics ()) {
+		std::lock_guard<std::mutex> lm (diag_mutex);
+		string const path = Glib::build_filename (s.path (), "ara-diagnostics.log");
+		if (path != diag_path) {
+			if (diag_file) {
+				fclose (diag_file);
+			}
+			diag_file = g_fopen (path.c_str (), "a");
+			diag_path = path;
+		}
+	}
+	ARAHost::diag (string_compose ("document for %1 (%2, %3), session %4, %5 Hz, block %6, real-time rendering %7",
+	                               f->plugInName, f->manufacturerName, f->informationURL ? f->informationURL : "",
+	                               s.name (), s.sample_rate (), s.get_block_size (),
+	                               ARDOUR::Config->get_ara_realtime_render () ? "on" : "off"));
 	ARA::ARADocumentControllerInstance const* inst = f->createDocumentControllerWithDocument (&host_instance, &props);
 	if (!inst) {
 		error << string_compose (_("ARA: %1 could not create a document."), f->plugInName) << endmsg;
@@ -354,6 +406,8 @@ void drop_region (Document*, HostPlaybackRegion*, bool suspend = true);
 void
 Document::session_going_away ()
 {
+	AraLock lm (ara_mutex);
+	ARAHost::diag ("session closes");
 	for (auto i = documents.begin (); i != documents.end ();) {
 		if (i->second == this) {
 			i = documents.erase (i);
@@ -527,7 +581,9 @@ Document::createMusicalContextContentReader (ARA::ARAMusicalContextHostRef, ARA:
 	HostContentReader* cr = new HostContentReader;
 	cr->type              = type;
 
-	Temporal::TempoMap::SharedPtr tmap (Temporal::TempoMap::use ());
+	/* the plug-in may ask from any of its threads: use (and set) this
+	 * thread's copy of the map; timepos_t conversions below need it too */
+	Temporal::TempoMap::SharedPtr tmap (Temporal::TempoMap::fetch ());
 	double const                  sr = _session.sample_rate ();
 	if (type == ARA::kARAContentTypeTempoEntries) {
 		/* a tempo entry at every tempo point, plus one a beat later, so
@@ -560,6 +616,10 @@ bool
 Document::readAudioSamples (ARA::ARAAudioReaderHostRef rr, ARA::ARASamplePosition pos, ARA::ARASampleCount count, void* const buffers[]) noexcept
 {
 	HostAudioReader* r = fromHostRef (rr);
+	if (r->source->channels.empty () || count < 0) {
+		/* the session (and its files) has gone */
+		return false;
+	}
 	for (size_t c = 0; c < r->source->channels.size (); ++c) {
 		float* dst;
 		if (r->use64) {
@@ -636,6 +696,7 @@ Document::archive_path (string const& snapshot) const
 void
 Document::save (string const& snapshot)
 {
+	adopt_unused ();
 	ArchiveData a;
 	a.id = factory->documentArchiveID;
 	if (!dc->storeObjectsToArchive (toHostRef (&a), nullptr)) {
@@ -658,6 +719,66 @@ Document::save (string const& snapshot)
 void
 Document::restore ()
 {
+}
+
+bool load_archive (Document* d, ArchiveData& a);
+
+/* Regions of the session that have the plug-in's edits (an ARA modification
+ * ID in their extra XML) but are not rendered now, e.g. in another playlist,
+ * or removed but kept by the undo history: their edits come from the saved
+ * data, so that saving the document again keeps them. */
+void
+Document::adopt_unused ()
+{
+	vector<HostAudioSource*>       new_sources;
+	vector<HostAudioModification*> new_mods;
+	RegionFactory::RegionMap const all = RegionFactory::all_regions ();
+
+	begin ();
+	for (auto const& [id, reg] : all) {
+		std::shared_ptr<AudioRegion> ar = std::dynamic_pointer_cast<AudioRegion> (reg);
+		if (!ar || &ar->session () != &_session || ar->n_channels () == 0) {
+			continue;
+		}
+		XMLNode* x = ar->extra_xml (X_("ARA"));
+		string   mid;
+		if (!x || !x->get_property (X_("modification"), mid) || mid.empty () || modifications.count (mid)) {
+			continue;
+		}
+		size_t const nsrc = sources.size ();
+		HostAudioSource* src = audio_source (*ar);
+		--src->users; /* no playback region uses it */
+		HostAudioModification* m = modification (*ar, src);
+		--m->users;
+		new_mods.push_back (m);
+		if (sources.size () != nsrc) {
+			new_sources.push_back (src);
+		}
+		ARAHost::diag (string_compose ("saving: region %1 is not rendered now, its edits are kept", ar->name ()));
+	}
+	ArchiveData a;
+	if (!new_mods.empty () && load_archive (this, a)) {
+		vector<ARA::ARAPersistentID> sids, mids;
+		for (auto const* s : new_sources) {
+			sids.push_back (s->key.c_str ());
+		}
+		for (auto const* m : new_mods) {
+			mids.push_back (m->id.c_str ());
+		}
+		ARA::SizedStruct<ARA_STRUCT_MEMBER (ARARestoreObjectsFilter, audioModificationCurrentIDs)> filter;
+		filter.documentData                = ARA::kARAFalse;
+		filter.audioSourceIDsCount         = sids.size ();
+		filter.audioSourceArchiveIDs       = sids.empty () ? nullptr : sids.data ();
+		filter.audioSourceCurrentIDs       = sids.empty () ? nullptr : sids.data ();
+		filter.audioModificationIDsCount   = mids.size ();
+		filter.audioModificationArchiveIDs = mids.data ();
+		filter.audioModificationCurrentIDs = mids.data ();
+		dc->restoreObjectsFromArchive (toHostRef (&a), &filter);
+	}
+	end ();
+	for (auto* s : new_sources) {
+		dc->enableAudioSourceSamplesAccess (s->ref, true);
+	}
 }
 
 /* the data saved for the current snapshot */
@@ -701,13 +822,11 @@ drop_region (Document* d, HostPlaybackRegion* pr, bool suspend)
 	}
 	d->begin ();
 	d->dc->destroyPlaybackRegion (pr->ref);
-	if (--pr->modification->users == 0) {
-		d->dc->destroyAudioModification (pr->modification->ref);
-		d->modifications.erase (pr->modification->id);
-		HostAudioSource* src = pr->modification->source;
-		delete pr->modification;
-		(void) src;
-	}
+	/* the audio modification (the plug-in's edits) stays until the document
+	 * goes, even without playback regions: undo may bring the region back,
+	 * and it is saved with the others (it used to be destroyed here, and the
+	 * edits were lost) */
+	--pr->modification->users;
 	if (--pr->sequence->users == 0) {
 		d->dc->destroyRegionSequence (pr->sequence->ref);
 		d->sequences.erase (pr->sequence->route);
@@ -716,6 +835,7 @@ drop_region (Document* d, HostPlaybackRegion* pr, bool suspend)
 	d->end ();
 	/* audio sources stay until the document goes: the plug-in's analysis
 	 * of a file is kept, and undo may bring the region back */
+	ARAHost::diag (string_compose ("region %1 no longer rendered by instance %2", pr->name, pr->extension));
 	delete pr;
 }
 
@@ -740,14 +860,17 @@ find_by_controller (void* dc)
 void
 ARAHost::plugin_bound (void* dc)
 {
+	AraLock lm (ara_mutex);
 	if (Document* d = find_by_controller (dc)) {
 		++d->bound;
+		ARAHost::diag (string_compose ("plug-in instance bound (%1 bound to the document)", d->bound));
 	}
 }
 
 void
 ARAHost::plugin_released (void* dc)
 {
+	AraLock lm (ara_mutex);
 	Document* d = find_by_controller (dc);
 	if (d && --d->bound == 0 && d->orphaned) {
 		orphans.erase (d);
@@ -758,6 +881,7 @@ ARAHost::plugin_released (void* dc)
 void*
 ARAHost::document_controller (Session& s, void const* f)
 {
+	AraLock lm (ara_mutex);
 	Document* d = find_document (s, static_cast<ARA::ARAFactory const*> (f));
 	return d ? d->dc->getRef () : nullptr;
 }
@@ -765,6 +889,7 @@ ARAHost::document_controller (Session& s, void const* f)
 void
 ARAHost::add_region (std::shared_ptr<AudioRegion> region, std::shared_ptr<Plugin> plugin)
 {
+	AraLock lm (ara_mutex);
 	void const* const ext = plugin->ara_extension ();
 	Document*         d   = find_document (region->session (), static_cast<ARA::ARAFactory const*> (plugin->ara_factory ()));
 	if (!d) {
@@ -849,11 +974,15 @@ ARAHost::add_region (std::shared_ptr<AudioRegion> region, std::shared_ptr<Plugin
 		}
 	});
 	d->regions[region.get ()] = pr;
+	ARAHost::diag (string_compose ("region %1 rendered by instance %2: at %3 s, source from %4 s, %5 s long, track %6; %7 playback regions, %8 instances bound",
+	                               pr->name, ext, props.startInPlaybackTime, props.startInModificationTime, props.durationInPlaybackTime,
+	                               pr->sequence->name, d->regions.size (), d->bound));
 }
 
 void
 ARAHost::remove_region (AudioRegion const* region, void const* ext)
 {
+	AraLock lm (ara_mutex);
 	for (auto& [k, d] : documents) {
 		auto i = d->regions.find (region);
 		if (i != d->regions.end () && (!ext || i->second->extension == ext)) {
@@ -868,12 +997,14 @@ ARAHost::remove_region (AudioRegion const* region, void const* ext)
 void
 ARAHost::region_destroyed (AudioRegion const* region)
 {
+	AraLock lm (ara_mutex);
 	remove_region (region, nullptr);
 }
 
 void
 ARAHost::plugin_destroyed (void const* ext)
 {
+	AraLock lm (ara_mutex);
 	for (auto& [k, d] : documents) {
 		for (auto i = d->regions.begin (); i != d->regions.end ();) {
 			if (i->second->extension == ext) {
@@ -890,6 +1021,7 @@ ARAHost::plugin_destroyed (void const* ext)
 void
 ARAHost::save (Session& s, string const& snapshot)
 {
+	AraLock lm (ara_mutex);
 	for (auto& [k, d] : documents) {
 		if (k.first == &s) {
 			d->save (snapshot);
@@ -900,6 +1032,7 @@ ARAHost::save (Session& s, string const& snapshot)
 bool
 ARAHost::region_notes (AudioRegion const* region, vector<Note>& notes)
 {
+	AraLock lm (ara_mutex);
 	for (auto& [k, d] : documents) {
 		auto i = d->regions.find (region);
 		if (i == d->regions.end ()) {
@@ -927,6 +1060,7 @@ ARAHost::region_notes (AudioRegion const* region, vector<Note>& notes)
 void
 ARAHost::idle ()
 {
+	AraLock lm (ara_mutex);
 	for (auto& [k, d] : documents) {
 		d->dc->notifyModelUpdates ();
 	}
@@ -935,6 +1069,7 @@ ARAHost::idle ()
 size_t
 ARAHost::playback_regions (Session& s)
 {
+	AraLock lm (ara_mutex);
 	size_t n = 0;
 	for (auto& [k, d] : documents) {
 		if (k.first == &s) {
@@ -947,6 +1082,7 @@ ARAHost::playback_regions (Session& s)
 bool
 ARAHost::simulate_content_change (AudioRegion const* region)
 {
+	AraLock lm (ara_mutex);
 	for (auto& [k, d] : documents) {
 		auto i = d->regions.find (region);
 		if (i != d->regions.end ()) {
@@ -960,6 +1096,7 @@ ARAHost::simulate_content_change (AudioRegion const* region)
 size_t
 ARAHost::documents_alive ()
 {
+	AraLock lm (ara_mutex);
 	return documents.size () + orphans.size ();
 }
 
@@ -967,6 +1104,32 @@ int64_t
 ARAHost::samples_read ()
 {
 	return total_read;
+}
+
+bool
+ARAHost::diagnostics ()
+{
+	return ARDOUR::Config && ARDOUR::Config->get_ara_diagnostics ();
+}
+
+void
+ARAHost::diag (string const& what)
+{
+	if (!diagnostics ()) {
+		return;
+	}
+	std::lock_guard<std::mutex> lm (diag_mutex);
+	if (!diag_file) {
+		return;
+	}
+	fprintf (diag_file, "%.3f [%s] %s\n", g_get_monotonic_time () / 1e6, thread_name ().c_str (), what.c_str ());
+	fflush (diag_file);
+}
+
+bool
+ARAHost::on_main_thread ()
+{
+	return std::this_thread::get_id () == main_thread;
 }
 
 #endif /* HAVE_ARA */

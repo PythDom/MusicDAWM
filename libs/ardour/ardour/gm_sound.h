@@ -25,6 +25,7 @@
 namespace ARDOUR {
 
 class Route;
+class Session;
 
 class LIBARDOUR_API GMSound
 {
@@ -46,6 +47,10 @@ public:
 	 * there is none */
 	static bool load_soundfont (std::shared_ptr<Plugin>);
 	static bool load_soundfont (std::shared_ptr<Route>);
+	/* every Drum Studio (General MIDI kit) and Bass Studio track of the
+	 * session: the soundfont's place may have changed (the program folder
+	 * was moved); returns the number of tracks */
+	static int  reload_all (Session&);
 
 	static std::vector<Program> const& drum_kits ();
 	static std::vector<Program> const& basses ();

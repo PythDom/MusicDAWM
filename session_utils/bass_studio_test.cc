@@ -226,6 +226,19 @@ main (int argc, char* argv[])
 		std::shared_ptr<Region> pr = BassStudio::preview_region (*s, "C G Am F", 1, o, 2, err);
 		std::shared_ptr<MidiRegion> pm = std::dynamic_pointer_cast<MidiRegion> (pr);
 		check (pm && pm->length ().beats () == Beats (8, 0) && !pm->model ()->notes ().empty (), "a preview region of the first 2 bars");
+
+		/* the program folder moved: every General MIDI track gets the
+		 * soundfont again, not only the first drum and bass tracks */
+		{
+			int                              expected = 0;
+			std::shared_ptr<RouteList const> routes   = s->get_routes ();
+			for (auto const& r : *routes) {
+				expected += (DrumStudio::gm_program_of (r) >= 0 || BassStudio::is_bass_track (r)) ? 1 : 0;
+			}
+			int const n = GMSound::reload_all (*s);
+			printf ("   soundfont reloaded on %d track(s) (drum kit program %d)\n", n, DrumStudio::gm_program_of (drums));
+			check (n == expected && n >= 1 && (DrumStudio::gm_program_of (drums) < 0 || n == 2), "moved program folder: the soundfont is loaded again on every General MIDI track");
+		}
 		pm.reset ();
 		pr.reset ();
 		mr.reset ();

@@ -467,6 +467,14 @@ ARA permet à un plug-in comme Melodyne de travailler directement sur un clip : 
 
 À savoir : ARA ne fonctionne qu'avec Melodyne en **Region Effect** ; Melodyne essential ne traite que le monophonique ; seul le format VST3 est géré.
 
+**Un clip retiré garde ses retouches :** si vous supprimez un clip retouché puis faites **Annuler**, ou si le clip n'est que dans une autre version de la piste (playlist), ses retouches Melodyne restent et sont enregistrées.
+
+**Tester Melodyne (version 0.2.0 et suivantes) :** deux réglages servent à trouver pourquoi les changements de hauteur ne s'entendent pas. Ils sont dans **Edit → Preferences → Plugins**, sous « Melodyne / ARA (diagnostics) » :
+- **Render ARA plug-ins in real-time mode** : Melodyne calcule le clip comme sur une piste (temps réel) au lieu du mode « hors ligne » habituel des effets de clip. Fermez et rouvrez la chanson après l'avoir changé.
+- **Log what Melodyne/ARA does** : MusicDAWM écrit `ara-diagnostics.log` dans le dossier de la chanson (quels clips Melodyne calcule, comment, depuis quel fil d'exécution, et ce qu'il signale après une retouche). Prend effet à l'ouverture de la chanson. Envoyez ce fichier avec votre compte rendu.
+
+**Si Melodyne plante :** ouvrez l'**Observateur d'événements** de Windows → *Journaux Windows* → *Application*, cherchez l'erreur « Application Error » de MusicDAWM et notez la ligne **Nom du module défaillant** (*Faulting module name*).
+
 ---
 
 # Partie VI — Mixer

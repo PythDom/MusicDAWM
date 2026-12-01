@@ -733,16 +733,57 @@ VST3Plugin::set_non_realtime (bool yn)
 	_plug->set_non_realtime (yn);
 }
 
+void
+VST3Plugin::flush ()
+{
+#ifdef HAVE_ARA
+	/* MusicDAWM: Region FX flush after every jump of the read position, by
+	 * deactivating and activating the plug-in in the disk thread. An ARA
+	 * renderer plays the timeline at the position it is given, so there is
+	 * nothing to reset; and Melodyne is not to be (de)activated there while
+	 * its window edits the document. */
+	if (_plug->ara_extension ()) {
+		return;
+	}
+#endif
+	Plugin::flush ();
+}
+
 int
 VST3Plugin::connect_and_run (BufferSet&  bufs,
                              samplepos_t start, samplepos_t end, double speed,
                              ChanMapping const& in_map, ChanMapping const& out_map,
                              pframes_t n_samples, samplecnt_t offset)
 {
-	PBD::Mutex::Lock tm (_plug->process_lock (), PBD::Mutex::TryLock);
+	/* Region FX (in the disk thread, not the engine's) wait for the lock: skipping the
+	 * block would leave the unprocessed input in the buffer, and the disk
+	 * reader keeps it (with an ARA plug-in: the original audio is heard) */
+	bool wait_for_lock = !AudioEngine::instance ()->in_process_thread () && _plug->process_offline ();
+#ifdef HAVE_ARA
+	wait_for_lock |= !AudioEngine::instance ()->in_process_thread () && _plug->ara_extension ();
+#endif
+	PBD::Mutex::Lock tm (_plug->process_lock (), wait_for_lock ? PBD::Mutex::Acquire : PBD::Mutex::TryLock);
 	if (!tm.locked ()) {
 		return 0;
 	}
+	struct InProcess {
+		InProcess (Steinberg::VST3PI* p) : p (p) { p->set_process_thread (true); }
+		~InProcess () { p->set_process_thread (false); }
+		Steinberg::VST3PI* p;
+	} in_process (_plug);
+#ifdef HAVE_ARA
+	if (_plug->ara_extension () && ARAHost::diagnostics ()) {
+		static thread_local samplepos_t next = -1;
+		static thread_local int         blocks = 0;
+		if (start != next || ++blocks % 1000 == 0) {
+			ARAHost::diag (string_compose ("render %1: %2 samples at %3 s (%4), %5, speed %6",
+			                               name (), n_samples, start / (double) _session.sample_rate (),
+			                               start != next ? "jump" : "continued",
+			                               _plug->process_offline () ? "offline" : "real-time", speed));
+		}
+		next = end;
+	}
+#endif
 
 	DEBUG_TRACE (DEBUG::VST3Process, string_compose ("%1 run %2 offset %3\n", name (), n_samples, offset));
 	Plugin::connect_and_run (bufs, start, end, speed, in_map, out_map, n_samples, offset);
@@ -1213,6 +1254,7 @@ VST3PI::VST3PI (std::shared_ptr<ARDOUR::VST3PluginModule> m, std::string unique_
 	, _no_kMono (false)
 	, _restart_component_is_synced (false)
 	, _in_set_owner (false)
+	, _process_thread (std::thread::id ())
 #ifdef HAVE_ARA
 	, _ara_entry (0)
 	, _ara_factory (0)
@@ -1715,14 +1757,34 @@ VST3PI::init_output_configuration ()
 	}
 }
 
+bool
+VST3PI::may_take_process_lock () const
+{
+	if (_process_thread.load () == std::this_thread::get_id ()) {
+		/* from inside process (): this thread holds the lock */
+		return false;
+	}
+#ifdef HAVE_ARA
+	if (_ara_extension) {
+		return true;
+	}
+#endif
+	return !_process_offline;
+}
+
 tresult
 VST3PI::restartComponent (int32 flags)
 {
 	DEBUG_TRACE (DEBUG::VST3Callbacks, string_compose ("VST3PI::restartComponent %1%2\n", std::hex, flags));
+#ifdef HAVE_ARA
+	if (_ara_extension) {
+		ARDOUR::ARAHost::diag (string_compose ("plug-in asks for a restart (flags 0x%1)%2", std::hex, flags, _process_thread.load () == std::this_thread::get_id () ? " from inside process" : ""));
+	}
+#endif
 
 	if (flags & Vst::kReloadComponent) {
 		PBD::Mutex::Lock pl (_process_lock, PBD::Mutex::NotLock);
-		if (!AudioEngine::instance ()->in_process_thread () && !_is_loading_state && !_restart_component_is_synced && !_process_offline) {
+		if (!AudioEngine::instance ()->in_process_thread () && !_is_loading_state && !_restart_component_is_synced && may_take_process_lock ()) {
 			pl.acquire ();
 		} else {
 			assert (0); // a plugin should not call this while processing
@@ -1740,7 +1802,7 @@ VST3PI::restartComponent (int32 flags)
 	}
 	if (flags & Vst::kParamValuesChanged) {
 		PBD::Mutex::Lock pl (_process_lock, PBD::Mutex::NotLock);
-		if (!AudioEngine::instance ()->in_process_thread () && !_is_loading_state && !_restart_component_is_synced && !_process_offline) {
+		if (!AudioEngine::instance ()->in_process_thread () && !_is_loading_state && !_restart_component_is_synced && may_take_process_lock ()) {
 			pl.acquire ();
 		}
 		update_shadow_data ();
@@ -1755,7 +1817,7 @@ VST3PI::restartComponent (int32 flags)
 		 * changes are automatically picked up.
 		 */
 		PBD::Mutex::Lock pl (_process_lock, PBD::Mutex::NotLock);
-		if (!AudioEngine::instance ()->in_process_thread () && !_is_loading_state && !_restart_component_is_synced && !_process_offline) {
+		if (!AudioEngine::instance ()->in_process_thread () && !_is_loading_state && !_restart_component_is_synced && may_take_process_lock ()) {
 			/* Some plugins (e.g BlendEQ) call this from the process,
 			 * IPlugProcessor::ProcessBuffers. In that case taking the
 			 * _process_lock would deadlock.
@@ -1975,6 +2037,11 @@ VST3PI::update_processor ()
 
 	Vst::ProcessSetup setup;
 	setup.processMode        = _process_offline || AudioEngine::instance ()->freewheeling () ? Vst::kOffline : Vst::kRealtime;
+#ifdef HAVE_ARA
+	if (_ara_extension) {
+		ARDOUR::ARAHost::diag (string_compose ("process setup: %1, block %2, %3 Hz", setup.processMode == Vst::kOffline ? "offline" : "real-time", _block_size, _context.sampleRate));
+	}
+#endif
 	setup.symbolicSampleSize = Vst::kSample32;
 	setup.maxSamplesPerBlock = _block_size;
 	setup.sampleRate         = _context.sampleRate;

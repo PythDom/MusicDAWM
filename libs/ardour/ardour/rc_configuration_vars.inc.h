@@ -241,6 +241,9 @@ CONFIG_VARIABLE (bool, locate_to_pgm_change, "locate-to-pgm-change", true)
 /* plugin related */
 
 CONFIG_VARIABLE (bool, new_plugins_active, "new-plugins-active", true)
+/* MusicDAWM WP9 diagnostics: ARA plug-ins used as Region FX render in real-time mode; log what ARA does */
+CONFIG_VARIABLE (bool, ara_realtime_render, "ara-realtime-render", false)
+CONFIG_VARIABLE (bool, ara_diagnostics, "ara-diagnostics", false)
 CONFIG_VARIABLE (bool, use_plugin_own_gui, "use-plugin-own-gui", true)
 CONFIG_VARIABLE (bool, use_windows_vst, "use-windows-vst", true)
 CONFIG_VARIABLE (bool, use_lxvst, "use-lxvst", true)

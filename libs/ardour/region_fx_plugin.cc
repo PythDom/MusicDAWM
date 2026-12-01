@@ -23,14 +23,19 @@
 #include <string>
 
 #include "pbd/assert.h"
+#include "pbd/compose.h"
 #include "pbd/types_convert.h"
 #include "pbd/xml++.h"
 
 #include "ardour/automatable.h"
 #include "ardour/debug.h"
 #include "ardour/plugin.h"
+#include "ardour/rc_configuration.h"
 #include "ardour/readonly_control.h"
 #include "ardour/region_fx_plugin.h"
+#ifdef HAVE_ARA
+#include "ardour/ara_host.h"
+#endif
 #include "ardour/session.h"
 
 using namespace std;
@@ -425,11 +430,20 @@ void
 RegionFxPlugin::add_plugin (std::shared_ptr<Plugin> plugin)
 {
 	plugin->set_insert_id (this->id ());
-	plugin->set_non_realtime (true);
 #ifdef HAVE_ARA
-	/* MusicDAWM WP9: an ARA plug-in used as Region FX works in ARA mode;
-	 * this must be done before it is activated */
+	/* MusicDAWM WP9 diagnostics: an ARA plug-in may be told to render in
+	 * real-time mode (Preferences > Plugins), as on a track */
+	plugin->set_non_realtime (!(plugin->ara_factory () && Config->get_ara_realtime_render ()));
+	/* an ARA plug-in used as Region FX works in ARA mode; this must be done
+	 * before it is activated */
 	plugin->ara_bind (_session);
+	if (plugin->ara_extension () && !_plugins.empty ()) {
+		/* replicated for more channels: only the first instance renders
+		 * the region (the others play nothing) */
+		ARAHost::diag (string_compose ("%1 replicated (%2 instances on one region)", plugin->name (), _plugins.size () + 1));
+	}
+#else
+	plugin->set_non_realtime (true);
 #endif
 
 	if (_plugins.empty ()) {

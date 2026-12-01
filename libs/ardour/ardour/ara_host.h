@@ -88,6 +88,13 @@ public:
 	static size_t documents_alive ();
 	static int64_t samples_read ();
 
+	/* Diagnostics (Preferences > Plugins > "Log what Melodyne/ARA does"):
+	 * lines go to ara-diagnostics.log in the session folder. */
+	static bool diagnostics ();
+	static void diag (std::string const&);
+	/* the thread that loaded libardour (the GUI thread in the program) */
+	static bool on_main_thread ();
+
 	/* For tests: the notes the plug-in found in the region (content type
 	 * "notes"), as (pitch, start seconds, duration seconds); false if the
 	 * plug-in does not offer them (yet). */

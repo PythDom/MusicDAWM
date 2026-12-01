@@ -25,6 +25,7 @@
 #include <unistd.h>
 
 #include <glib.h>
+#include <glibmm/fileutils.h>
 #include <glibmm/miscutils.h>
 
 #include "pbd/compose.h"
@@ -260,6 +261,30 @@ first (string const& dir, string const& module)
 	check (renders (r, 10 * SR + SR, 4096, 0.5), "region gain applies after the ARA rendering");
 	r->set_scale_amplitude (1.0);
 
+	/* the region leaves the playlist (deleted, kept by undo): its edits (the
+	 * ARA audio modification) stay, and are saved */
+	{
+		string mod;
+		if (XMLNode* x = r->extra_xml ("ARA")) {
+			x->get_property ("modification", mod);
+		}
+		t->playlist ()->remove_region (r);
+		check (ARAHost::playback_regions (*s) == 0, "region removed: no playback region");
+		s->save_state ("");
+		string dat;
+		if (GDir* d = g_dir_open (s->plugins_dir ().c_str (), 0, 0)) {
+			while (char const* f = g_dir_read_name (d)) {
+				if (string (f).find ("ara-") == 0) {
+					dat = Glib::file_get_contents (Glib::build_filename (s->plugins_dir (), f));
+				}
+			}
+			g_dir_close (d);
+		}
+		check (!mod.empty () && dat.find (mod) != string::npos, "region removed: its edits are still saved (the modification is in the ARA data)");
+		t->playlist ()->add_region (r, timepos_t (10 * SR));
+		check (ARAHost::playback_regions (*s) == 1 && renders (r, 10 * SR + SR, 4096), "undo (region back): a playback region again, renders");
+	}
+
 	s->save_state ("");
 	bool saved = false;
 	if (GDir* d = g_dir_open (s->plugins_dir ().c_str (), 0, 0)) {
@@ -295,6 +320,9 @@ static int
 reload (string const& dir, string const& module)
 {
 	SessionUtils::init (false);
+	/* the diagnostic switches (Preferences > Plugins) */
+	Config->set_ara_realtime_render (true);
+	Config->set_ara_diagnostics (true);
 	/* the plug-in scan, as the program has it when it starts */
 	find_plugins (module);
 
@@ -314,6 +342,16 @@ reload (string const& dir, string const& module)
 	}
 	check (restored && notes.size () == 2 && fabs (notes.back ().start - 11.5) < 0.01, "after loading: the plug-in's notes are restored from the saved data");
 	check (r && renders (r, 10 * SR + SR / 2 + 100, 4096), "after loading: renders as before");
+	check (r && renders (r, 10 * SR + 2 * SR, 4096) && renders (r, 10 * SR + SR / 2 + 100, 4096), "after jumps (no flush of the ARA renderer): renders");
+	{
+		string log;
+		try {
+			log = Glib::file_get_contents (Glib::build_filename (dir, "ara-diagnostics.log"));
+		} catch (...) {
+		}
+		check (log.find ("real-time rendering on") != string::npos && log.find (", real-time, speed") != string::npos,
+		       "diagnostics: ara-diagnostics.log in the song folder, real-time mode as set");
+	}
 
 	r.reset ();
 	SessionUtils::unload_session (s);

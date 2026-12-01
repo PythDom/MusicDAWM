@@ -113,3 +113,27 @@ Please send the result of each step, plus any error window. If step 3 fails, the
   - `gtk2_ardour/ardour_ui.cc`;
   - CI: `ci/*-build.sh`, `ci/windows-package.sh`, both workflows;
   - docs: user guide §9, DECISIONS D-034 to D-036, THIRD_PARTY.
+
+## Code review and fixes (2026-12-01)
+
+ARA work resumed after a review of the code between MusicDAWM and the plug-ins (D-059). Found by reading, not reproduced (no Melodyne on Linux):
+
+| # | Problem | Fix |
+|---|---|---|
+| 1 | Melodyne deactivated (for a playback region change) while the disk thread may be inside its `process ()` | `ara_suspend`/`ara_resume` take the plug-in's process lock |
+| 2 | Region FX `flush` after every jump deactivated and activated the plug-in in the disk thread, resetting Melodyne's renderer while its window edits | no flush for an ARA renderer (`VST3Plugin::flush`) |
+| 3 | `restartComponent` from Melodyne did not take the process lock for offline (Region FX) processing | taken unless called from inside `process ()` (thread tracked) |
+| 4 | `connect_and_run` skipped the block when the lock was busy and reported success: the unprocessed input (original audio) stayed in the disk reader's buffer | Region FX (offline) wait for the lock |
+| 5 | ARA model changed from several threads (region destroyed outside the GUI thread, `set_playlist`), no lock | one recursive lock around all of it |
+| 6 | `TempoMap::use ()` in the musical-context reader: invalid if the plug-in asks from its own thread | `TempoMap::fetch ()` |
+| 7 | Removing a region destroyed its audio modification: edits lost on undo; edits of regions not in a playlist dropped at the next save | modifications stay until the document goes; unused ones are restored from the saved data before saving |
+| 8 | Audio read after the session closed returned success with no data | returns false |
+| 9 | Soundfont reloaded only on the first drum and bass tracks | every General MIDI track (`GMSound::reload_all`) |
+
+Not changed, noted: copies share edits (D-035b); fades set "before FX" do not reach an ARA-rendered region; tempo ramps reach ARA as steps; ARA calls can still come from a non-GUI thread when Ardour destroys a region there (serialised now, and logged).
+
+Diagnostics (Preferences > Plugins): **Render ARA plug-ins in real-time mode**, **Log what Melodyne/ARA does** (`ara-diagnostics.log` in the session folder: document, process mode and block size, each region rendered and by which instance, replicated instances, render jumps with thread and mode, restarts asked by the plug-in, content changes it reports).
+
+Tests added to `ara_test`: a region removed from its playlist keeps its modification in the saved ARA data and renders again when put back; the reload run uses real-time mode and diagnostics, renders after jumps, and writes the log. `bass_studio_test`: the soundfont is loaded again on every General MIDI track.
+
+Next: the user's test with Melodyne essential (pitch change heard? crashes?), first with the default settings, then with real-time rendering, with the log on.

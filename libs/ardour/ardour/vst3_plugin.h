@@ -24,9 +24,12 @@
 #include <vector>
 
 #include <optional>
+#include <atomic>
+#include <thread>
 
 #include "pbd/search_path.h"
 #include "pbd/mutex.h"
+#include "pbd/unwind.h"
 #include "pbd/signals.h"
 
 #include "ardour/plugin.h"
@@ -221,9 +224,31 @@ public:
 	void const* ara_factory () const { return _ara_factory; }
 	void const* ara_extension () const { return _ara_extension; }
 	bool        ara_bind (void* document_controller);
-	bool        ara_suspend () { bool const was = _is_processing; deactivate (); return was; }
-	void        ara_resume (bool was) { if (was) { activate (); } }
+	/* the plug-in may be processing in the disk thread (Region FX): wait for
+	 * that block to end before deactivating it */
+	/* (a restartComponent () the plug-in makes meanwhile must not take the
+	 * lock again: as when a preset is loaded) */
+	bool ara_suspend ()
+	{
+		PBD::Mutex::Lock    lx (_process_lock);
+		PBD::Unwinder<bool> uw (_restart_component_is_synced, true);
+		bool const          was = _is_processing;
+		deactivate ();
+		return was;
+	}
+	void ara_resume (bool was)
+	{
+		if (was) {
+			PBD::Mutex::Lock    lx (_process_lock);
+			PBD::Unwinder<bool> uw (_restart_component_is_synced, true);
+			activate ();
+		}
+	}
 #endif
+	bool process_offline () const { return _process_offline; }
+	/* the thread inside process (), if any (Region FX process in the disk
+	 * thread, not the engine's process thread) */
+	void set_process_thread (bool in) { _process_thread.store (in ? std::this_thread::get_id () : std::thread::id ()); }
 
 	class RouteProcessorChangeBlock
 	{
@@ -384,6 +409,13 @@ private:
 	 */
 	std::atomic<bool> _in_set_owner;
 
+	std::atomic<std::thread::id> _process_thread;
+	/* restartComponent (): the process lock can be taken, unless called from
+	 * inside process () (Region FX process in the disk thread, not in the
+	 * engine's process thread); stock Ardour does not take it for offline
+	 * processing, MusicDAWM does for an ARA plug-in */
+	bool may_take_process_lock () const;
+
 #ifdef HAVE_ARA
 	FUnknown*   _ara_entry; /* ARA::IPlugInEntryPoint2 */
 	void const* _ara_factory;
@@ -459,6 +491,9 @@ public:
 	{
 		_plug->deactivate ();
 	}
+
+	/* Region FX flush after each jump; an ARA renderer is not reset */
+	void flush ();
 
 	int set_block_size (pframes_t);
 

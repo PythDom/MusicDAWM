@@ -197,10 +197,8 @@ BassStudioPanel::set_session (Session* s)
 				}
 			}
 		}
-		/* the soundfont's place may have changed (the program folder moved) */
-		if (std::shared_ptr<MidiTrack> t = BassStudio::find_bass_track (*_session)) {
-			GMSound::load_soundfont (t);
-		}
+		/* the soundfont is reloaded for every General MIDI track by the
+		 * Drum Studio page (GMSound::reload_all) */
 	}
 	update_buttons ();
 }

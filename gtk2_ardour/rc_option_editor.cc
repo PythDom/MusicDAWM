@@ -4270,6 +4270,29 @@ These settings will only take effect after %1 is restarted.\n\
 	Gtkmm2ext::UI::instance()->set_tip (bo->tip_widget(),
 					    _("<b>When enabled</b> plugins will be activated when they are added to tracks/busses.\n<b>When disabled</b> plugins will be left inactive when they are added to tracks/busses"));
 
+#ifdef HAVE_ARA
+	add_option (_("Plugins"), new OptionEditorHeading (_("Melodyne / ARA (diagnostics)")));
+	bo = new BoolOption (
+		"ara-realtime-render",
+			_("Render ARA plug-ins in real-time mode"),
+			sigc::mem_fun (*_rc_config, &RCConfiguration::get_ara_realtime_render),
+			sigc::mem_fun (*_rc_config, &RCConfiguration::set_ara_realtime_render)
+			);
+	add_option (_("Plugins"), bo);
+	Gtkmm2ext::UI::instance()->set_tip (bo->tip_widget(),
+					    _("For a test with Melodyne. Clip effects normally run in offline mode. <b>When enabled</b> an ARA plug-in such as Melodyne added as a clip effect runs in real-time mode, as on a track. Takes effect for clip effects added or loaded after the change (close and reopen the song)."));
+
+	bo = new BoolOption (
+		"ara-diagnostics",
+			_("Log what Melodyne/ARA does"),
+			sigc::mem_fun (*_rc_config, &RCConfiguration::get_ara_diagnostics),
+			sigc::mem_fun (*_rc_config, &RCConfiguration::set_ara_diagnostics)
+			);
+	add_option (_("Plugins"), bo);
+	Gtkmm2ext::UI::instance()->set_tip (bo->tip_widget(),
+					    _("<b>When enabled</b> MusicDAWM writes ara-diagnostics.log in the song's folder: which clips Melodyne renders, how and from which thread it is asked to render, and what it reports after an edit. Takes effect when the song is opened."));
+#endif
+
 	bo = new BoolOption (
 		"setup-sidechain",
 			_("Setup Sidechain ports when loading plugin with aux inputs"),

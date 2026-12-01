@@ -12,12 +12,15 @@
 
 #include "pbd/file_utils.h"
 
+#include "ardour/bass_studio.h"
+#include "ardour/drum_studio.h"
 #include "ardour/filesystem_paths.h"
 #include "ardour/gm_sound.h"
 #include "ardour/plugin_insert.h"
 #include "ardour/plugin_manager.h"
 #include "ardour/route.h"
 #include "ardour/search_paths.h"
+#include "ardour/session.h"
 #include "ardour/uri_map.h"
 #include "ardour/variant.h"
 
@@ -87,6 +90,19 @@ GMSound::load_soundfont (std::shared_ptr<Route> r)
 		done |= load_soundfont (pi->plugin ());
 	}
 	return done;
+}
+
+int
+GMSound::reload_all (Session& s)
+{
+	int                                n  = 0;
+	std::shared_ptr<RouteList const> rl = s.get_routes ();
+	for (auto const& r : *rl) {
+		if (DrumStudio::gm_program_of (r) >= 0 || BassStudio::is_bass_track (r)) {
+			n += load_soundfont (r) ? 1 : 0;
+		}
+	}
+	return n;
 }
 
 vector<GMSound::Program> const&

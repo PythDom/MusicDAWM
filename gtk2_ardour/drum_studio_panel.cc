@@ -249,10 +249,9 @@ DrumStudioPanel::set_session (Session* s)
 		set_style (DrumStudio::style_of (t));
 		set_feel (DrumStudio::feel_of (t));
 	}
-	if (t && DrumStudio::gm_program_of (t) >= 0) {
-		/* the soundfont's place may have changed (the program folder moved) */
-		GMSound::load_soundfont (t);
-	}
+	/* the soundfont's place may have changed (the program folder moved):
+	 * every General MIDI drum track and every Bass Studio track */
+	GMSound::reload_all (*_session);
 	update_buttons ();
 }
 
