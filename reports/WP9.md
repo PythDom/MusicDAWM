@@ -134,6 +134,6 @@ Not changed, noted: copies share edits (D-035b); fades set "before FX" do not re
 
 Diagnostics (Preferences > Plugins): **Render ARA plug-ins in real-time mode**, **Log what Melodyne/ARA does** (`ara-diagnostics.log` in the session folder: document, process mode and block size, each region rendered and by which instance, replicated instances, render jumps with thread and mode, restarts asked by the plug-in, content changes it reports).
 
-Tests added to `ara_test`: a region removed from its playlist keeps its modification in the saved ARA data and renders again when put back; the reload run uses real-time mode and diagnostics, renders after jumps, and writes the log. `bass_studio_test`: the soundfont is loaded again on every General MIDI track.
+Tests added to `ara_test`: a region removed from its playlist keeps its audio modification in the document (the test plug-in saves no modification data, so the count is checked) and renders again when put back; the reload run uses real-time mode and diagnostics, renders after jumps, and writes the log. `bass_studio_test`: the soundfont is loaded again on every General MIDI track.
 
 Next: the user's test with Melodyne essential (pitch change heard? crashes?), first with the default settings, then with real-time rendering, with the log on.
