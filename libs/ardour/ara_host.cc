@@ -1079,6 +1079,19 @@ ARAHost::playback_regions (Session& s)
 	return n;
 }
 
+size_t
+ARAHost::audio_modifications (Session& s)
+{
+	AraLock lm (ara_mutex);
+	size_t  n = 0;
+	for (auto& [k, d] : documents) {
+		if (k.first == &s) {
+			n += d->modifications.size ();
+		}
+	}
+	return n;
+}
+
 bool
 ARAHost::simulate_content_change (AudioRegion const* region)
 {

@@ -79,6 +79,9 @@ public:
 	/* For tests: the number of playback regions in the session's documents,
 	 * and of samples the plug-ins read from the sources. */
 	static size_t playback_regions (Session&);
+	/* For tests: the audio modifications (the plug-ins' edits) kept in the
+	 * session's documents, with or without playback regions. */
+	static size_t audio_modifications (Session&);
 	/* For tests: act as if the plug-in reported that its output for this
 	 * region changed (as Melodyne does after an edit); false if the region
 	 * is not rendered by an ARA plug-in. */

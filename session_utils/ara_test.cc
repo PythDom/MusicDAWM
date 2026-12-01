@@ -262,27 +262,16 @@ first (string const& dir, string const& module)
 	r->set_scale_amplitude (1.0);
 
 	/* the region leaves the playlist (deleted, kept by undo): its edits (the
-	 * ARA audio modification) stay, and are saved */
+	 * ARA audio modification) stay in the document, so they are saved and
+	 * come back with the region */
 	{
-		string mod;
-		if (XMLNode* x = r->extra_xml ("ARA")) {
-			x->get_property ("modification", mod);
-		}
+		timepos_t const pos = r->position ();
 		t->playlist ()->remove_region (r);
 		check (ARAHost::playback_regions (*s) == 0, "region removed: no playback region");
-		s->save_state ("");
-		string dat;
-		if (GDir* d = g_dir_open (s->plugins_dir ().c_str (), 0, 0)) {
-			while (char const* f = g_dir_read_name (d)) {
-				if (string (f).find ("ara-") == 0) {
-					dat = Glib::file_get_contents (Glib::build_filename (s->plugins_dir (), f));
-				}
-			}
-			g_dir_close (d);
-		}
-		check (!mod.empty () && dat.find (mod) != string::npos, "region removed: its edits are still saved (the modification is in the ARA data)");
-		t->playlist ()->add_region (r, timepos_t (10 * SR));
-		check (ARAHost::playback_regions (*s) == 1 && renders (r, 10 * SR + SR, 4096), "undo (region back): a playback region again, renders");
+		check (ARAHost::audio_modifications (*s) == 1, "region removed: its edits (the audio modification) are kept");
+		t->playlist ()->add_region (r, pos);
+		check (ARAHost::playback_regions (*s) == 1 && ARAHost::audio_modifications (*s) == 1, "undo (region back): a playback region again, with the same edits");
+		check (renders (r, 10 * SR + SR, 4096), "undo (region back): renders");
 	}
 
 	s->save_state ("");

@@ -230,6 +230,15 @@ main (int argc, char* argv[])
 		/* the program folder moved: every General MIDI track gets the
 		 * soundfont again, not only the first drum and bass tracks */
 		{
+			/* a second drum track, with a General MIDI kit */
+			std::shared_ptr<MidiTrack> gm_drums;
+			for (auto const& k : DrumStudio::kits ()) {
+				if (k.gm_program >= 0) {
+					gm_drums = DrumStudio::create_drum_track (*s, "rock", k);
+					break;
+				}
+			}
+			check (gm_drums && DrumStudio::gm_program_of (gm_drums) >= 0, "a drum track with a General MIDI kit");
 			int                              expected = 0;
 			std::shared_ptr<RouteList const> routes   = s->get_routes ();
 			for (auto const& r : *routes) {
@@ -237,7 +246,7 @@ main (int argc, char* argv[])
 			}
 			int const n = GMSound::reload_all (*s);
 			printf ("   soundfont reloaded on %d track(s) (drum kit program %d)\n", n, DrumStudio::gm_program_of (drums));
-			check (n == expected && n >= 1 && (DrumStudio::gm_program_of (drums) < 0 || n == 2), "moved program folder: the soundfont is loaded again on every General MIDI track");
+			check (n == expected && n >= 2, "moved program folder: the soundfont is loaded again on every General MIDI track (bass and General MIDI drums)");
 		}
 		pm.reset ();
 		pr.reset ();
